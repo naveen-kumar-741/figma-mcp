@@ -202,27 +202,21 @@ describe('FigmaClient', () => {
   });
 
   describe('Rate limiting', () => {
-    it('waits when rate limited', async () => {
+    it('fails fast when rate limited (no retries)', async () => {
       // Create client with very low rate for testing
       const limitedClient = new FigmaClient({ accessToken: 'test-token' });
       
-      // Mock 429 then success
+      // Mock 429 - should fail immediately without retries
       mockFetch
         .mockResolvedValueOnce(createMockResponse(null, {
           ok: false,
           status: 429,
           headers: { 'Retry-After': '0' },
           text: JSON.stringify({ err: 'Rate limited' }),
-        }))
-        .mockResolvedValueOnce(createMockResponse({ 
-          name: 'Test', lastModified: '', version: '1', document: {}, components: {}, styles: {}, schemaVersion: 1 
-        }, {
-          headers: { 'ETag': 'etag123' },
         }));
 
-      const result = await limitedClient.getFile('fileKey');
-      expect(result.name).toBe('Test');
-      expect(mockFetch).toHaveBeenCalledTimes(2);
+      await expect(limitedClient.getFile('fileKey')).rejects.toThrow('Rate limit exceeded');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
     }, 10000);
   });
 

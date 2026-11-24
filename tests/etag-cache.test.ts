@@ -1,13 +1,18 @@
 /**
- * Tests for ETagCache
+ * Tests for PersistentETagCache
  */
-import { ETagCache } from '../src/figma-client.ts';
+import { PersistentETagCache } from '../src/persistent-cache.ts';
 
-describe('ETagCache', () => {
-  let cache: ETagCache;
+describe('PersistentETagCache', () => {
+  let cache: PersistentETagCache;
 
   beforeEach(() => {
-    cache = new ETagCache({ defaultTtlMs: 1000, maxSize: 10 });
+    cache = new PersistentETagCache({ defaultTtlMs: 1000, maxSize: 10, dbName: 'test-cache' });
+  });
+
+  afterEach(() => {
+    cache.clear();
+    cache.close();
   });
 
   describe('Basic operations', () => {
@@ -65,7 +70,7 @@ describe('ETagCache', () => {
 
   describe('TTL expiration', () => {
     it('expires entries after TTL', async () => {
-      cache = new ETagCache({ defaultTtlMs: 100, maxSize: 10 });
+      cache = new PersistentETagCache({ defaultTtlMs: 100, maxSize: 10, dbName: 'test-cache' });
       
       cache.set('/files/key', { data: 'test' }, 'etag1');
       expect(cache.get('/files/key')).not.toBeNull();
@@ -75,7 +80,7 @@ describe('ETagCache', () => {
     });
 
     it('has() returns false for expired entries', async () => {
-      cache = new ETagCache({ defaultTtlMs: 100, maxSize: 10 });
+      cache = new PersistentETagCache({ defaultTtlMs: 100, maxSize: 10, dbName: 'test-cache' });
       
       cache.set('/files/key', { data: 'test' }, 'etag1');
       expect(cache.has('/files/key')).toBe(true);
@@ -99,7 +104,7 @@ describe('ETagCache', () => {
     });
 
     it('respects TTL', async () => {
-      cache = new ETagCache({ defaultTtlMs: 100, maxSize: 10 });
+      cache = new PersistentETagCache({ defaultTtlMs: 100, maxSize: 10, dbName: 'test-cache' });
       
       cache.set('/files/key', { data: 'test' }, 'etag1');
       expect(cache.getCached('/files/key')).toEqual({ data: 'test' });
@@ -133,7 +138,7 @@ describe('ETagCache', () => {
 
   describe('Eviction (maxSize)', () => {
     it('evicts oldest entry when at capacity', () => {
-      cache = new ETagCache({ defaultTtlMs: 60000, maxSize: 3 });
+      cache = new PersistentETagCache({ defaultTtlMs: 60000, maxSize: 3, dbName: 'test-cache' });
       
       cache.set('/files/key1', { data: '1' }, 'etag1');
       cache.set('/files/key2', { data: '2' }, 'etag2');

@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import pino from 'pino';
+import { PersistentETagCache, getPersistentCache } from './persistent-cache.js';
 
 // Module-level logger for Figma client
 const figmaLogger = pino({
@@ -189,7 +190,7 @@ export interface ComponentsResponse {
 
 export interface StylesResponse {
   meta: Record<string, FigmaStyle>;
-}
+};
 
 export interface ProjectsFilesResponse {
   files: Array<{
@@ -206,14 +207,9 @@ export interface TeamsProjectsResponse {
     id: string;
     name: string;
   }>;
-}
-
+};
 // ============================================================================
 // Figma Client Class
-// ============================================================================
-
-// ============================================================================
-// ETag Cache for Conditional Requests
 // ============================================================================
 
 interface CacheEntry<T> {
@@ -223,111 +219,6 @@ interface CacheEntry<T> {
   endpoint: string;
 }
 
-/**
- * Simple in-memory ETag cache with TTL support
- */
-export class ETagCache {
-  private cache = new Map<string, CacheEntry<unknown>>();
-  private readonly defaultTtl: number;
-  private readonly maxSize: number;
-
-  constructor(options: { defaultTtlMs?: number; maxSize?: number } = {}) {
-    this.defaultTtl = options.defaultTtlMs ?? 5 * 60 * 1000; // 5 minutes
-    this.maxSize = options.maxSize ?? 100;
-  }
-
-  private makeKey(endpoint: string, init?: RequestInit): string {
-    // Include method and body for non-GET requests
-    const method = init?.method || 'GET';
-    const body = init?.body ? JSON.stringify(init.body) : '';
-    return `${method}:${endpoint}:${body}`;
-  }
-
-  get<T>(endpoint: string, init?: RequestInit): { data: T; etag: string } | null {
-    const key = this.makeKey(endpoint, init);
-    const entry = this.cache.get(key);
-    
-    if (!entry) return null;
-    
-    // Check TTL
-    if (Date.now() - entry.timestamp > this.defaultTtl) {
-      this.cache.delete(key);
-      return null;
-    }
-    
-    return { data: entry.data as T, etag: entry.etag };
-  }
-
-  set<T>(endpoint: string, data: T, etag: string, init?: RequestInit): void {
-    // Evict oldest if at capacity
-    if (this.cache.size >= this.maxSize) {
-      const firstKey = this.cache.keys().next().value;
-      if (firstKey) this.cache.delete(firstKey);
-    }
-    
-    const key = this.makeKey(endpoint, init);
-    this.cache.set(key, {
-      data,
-      etag,
-      timestamp: Date.now(),
-      endpoint,
-    });
-  }
-
-  /**
-   * Get cached data without checking ETag (for 304 responses)
-   */
-  getCached<T>(endpoint: string, init?: RequestInit): T | null {
-    const key = this.makeKey(endpoint, init);
-    const entry = this.cache.get(key);
-    
-    if (!entry) return null;
-    
-    // Check TTL
-    if (Date.now() - entry.timestamp > this.defaultTtl) {
-      this.cache.delete(key);
-      return null;
-    }
-    
-    return entry.data as T;
-  }
-
-  has(endpoint: string, init?: RequestInit): boolean {
-    const key = this.makeKey(endpoint, init);
-    const entry = this.cache.get(key);
-    if (!entry) return false;
-    
-    if (Date.now() - entry.timestamp > this.defaultTtl) {
-      this.cache.delete(key);
-      return false;
-    }
-    
-    return true;
-  }
-
-  delete(endpoint: string, init?: RequestInit): boolean {
-    const key = this.makeKey(endpoint, init);
-    return this.cache.delete(key);
-  }
-
-  clear(): void {
-    this.cache.clear();
-  }
-
-  getStats(): { size: number; maxSize: number; ttlMs: number; entries: string[] } {
-    return {
-      size: this.cache.size,
-      maxSize: this.maxSize,
-      ttlMs: this.defaultTtl,
-      entries: Array.from(this.cache.keys()),
-    };
-  }
-}
-
-// ============================================================================
-// Figma Client Class
-// ============================================================================
-
 export class FigmaClient {
   private accessToken: string;
   private baseUrl: string;
@@ -336,8 +227,8 @@ export class FigmaClient {
   private readonly maxRetries = 3;
   private readonly baseRetryDelay = 1000; // 1 second
   
-  // ETag cache for conditional requests
-  private etagCache: ETagCache;
+  // ETag cache for conditional requests (persistent)
+  private etagCache: PersistentETagCache;
   
   // Last response rate limit headers from Figma
   private lastRateLimitHeaders: {
@@ -352,8 +243,8 @@ export class FigmaClient {
     this.timeout = options.timeout || 30000;
     // Figma API limit: 30 requests/second with burst of 30
     this.rateLimiter = new TokenBucket(30, 30);
-    // ETag cache: 5 min TTL, max 100 entries
-    this.etagCache = new ETagCache({ defaultTtlMs: 5 * 60 * 1000, maxSize: 100 });
+    // ETag cache: 5 min TTL, max 100 entries (persistent)
+    this.etagCache = getPersistentCache({ defaultTtlMs: 5 * 60 * 1000, maxSize: 100 });
   }
 
   /**
