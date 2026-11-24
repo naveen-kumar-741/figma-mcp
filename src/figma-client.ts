@@ -459,27 +459,29 @@ export class FigmaClient {
 
         // Handle rate limit response (429)
         if (response.status === 429) {
+          // Handle rate limit response (429) - NO RETRIES (wait times are impractical)
           const retryAfter = response.headers.get('Retry-After');
           const resetHeader = response.headers.get('X-RateLimit-Reset');
           
-          let waitMs = this.baseRetryDelay * Math.pow(2, attempt); // Exponential backoff
+          let waitMs = 0;
           
           if (retryAfter) {
-            waitMs = Math.max(waitMs, parseInt(retryAfter, 10) * 1000);
+            waitMs = parseInt(retryAfter, 10) * 1000;
           } else if (resetHeader) {
             const resetTime = parseInt(resetHeader, 10) * 1000;
-            waitMs = Math.max(waitMs, resetTime - Date.now());
-          }
-
-          figmaLogger.warn({ attempt: attempt + 1, maxRetries: this.maxRetries, waitMs, endpoint }, 'Figma API rate limited');
-          
-          if (attempt >= this.maxRetries) {
-            throw new FigmaApiError(429, 'Rate limit exceeded after max retries');
+            waitMs = Math.max(0, resetTime - Date.now());
           }
           
-          await new Promise(r => setTimeout(r, waitMs));
-          attempt++;
-          continue;
+          figmaLogger.warn({ 
+            waitMs, 
+            retryAfter: retryAfter ? `${retryAfter}s` : 'N/A',
+            resetHeader: resetHeader ? new Date(parseInt(resetHeader) * 1000).toISOString() : 'N/A',
+            endpoint 
+          }, 'Figma API rate limited - failing fast (no retries)');
+          
+          // Throw immediately - no retries for rate limits (wait times too long)
+          const waitStr = waitMs > 0 ? ` (retry after ~${Math.ceil(waitMs/60000)} min)` : '';
+          throw new FigmaApiError(429, `Rate limit exceeded${waitStr}. Try again later.`, endpoint);
         }
 
         if (!response.ok) {
