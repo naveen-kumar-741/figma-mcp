@@ -789,6 +789,7 @@ function createFigmaMcpServer(): McpServer {
       name,
       schema, // Zod v4 schema for validation & JSON Schema generation
       async (args: Record<string, unknown> | undefined) => {
+        
         logger.info({ toolName: name, rawArgs: JSON.stringify(args, null, 2) }, 'MCP tool called');
         // Try to extract actual arguments from various possible locations
         let actualArgs: Record<string, unknown> = {};
@@ -861,7 +862,6 @@ function createFigmaMcpServer(): McpServer {
             try {
               const body = typeof a.http.req.body === 'string' ? JSON.parse(a.http.req.body) : a.http.req.body;
               logger.info({ toolName: name, parsedBody: JSON.stringify(body, null, 2) }, 'Parsed HTTP request body');
-              // The JSON-RPC body has params.arguments with the actual tool arguments
               if (body.params?.arguments && typeof body.params.arguments === 'object') {
                 actualArgs = body.params.arguments as Record<string, unknown>;
               } else if (body.params?.params) {
@@ -871,11 +871,24 @@ function createFigmaMcpServer(): McpServer {
               } else if (body.params) {
                 actualArgs = body.params;
               } else if (body.method === 'tools/call' && body.params) {
-                // Direct params from the JSON-RPC request
                 actualArgs = body.params as Record<string, unknown>;
               }
             } catch (e) {
               logger.warn({ toolName: name, error: String(e) }, 'Failed to parse http.req.body');
+            }
+          }
+          // Strategy 11: Check if mcpRequest was parsed in the request handler (stored in mcpRequestStore)
+          else if (a.mcpReq?.id) {
+            const requestId = String(a.mcpReq.id);
+            logger.info({ toolName: name, requestId, storeSize: mcpRequestStore.size, storeKeys: Array.from(mcpRequestStore.keys()) }, 'Checking mcpRequestStore');
+            const stored = mcpRequestStore.get(requestId);
+            logger.info({ toolName: name, stored: stored ? 'found' : 'not found', storedParams: stored?.params }, 'mcpRequestStore lookup');
+            if (stored && stored.params?.arguments && typeof stored.params.arguments === 'object') {
+              actualArgs = stored.params.arguments;
+              logger.info({ toolName: name, extractedArgs: actualArgs }, 'Extracted args from mcpRequestStore');
+            } else if (stored && stored.params) {
+              actualArgs = stored.params;
+              logger.info({ toolName: name, extractedParams: actualArgs }, 'Extracted params from mcpRequestStore');
             }
           }
           // Strategy 11: Fallback - use empty object but log warning
@@ -883,8 +896,7 @@ function createFigmaMcpServer(): McpServer {
             logger.warn({ toolName: name, rawArgs: JSON.stringify(args, null, 2) }, 'Could not extract tool arguments, using empty object');
           }
         }
-        
-        logger.info({ toolName: name, actualArgs: JSON.stringify(actualArgs, null, 2) }, 'MCP tool actual args');
+logger.info({ toolName: name, actualArgs: JSON.stringify(actualArgs, null, 2) }, 'MCP tool actual args');
         try {
           // @ts-ignore - SDK type compatibility
           const result = await handler(actualArgs);
