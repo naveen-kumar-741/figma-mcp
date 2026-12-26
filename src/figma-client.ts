@@ -182,27 +182,56 @@ export interface FileImagesResponse {
   err?: string;
 }
 
+// Unlike the maps inside a file response, the published component and style
+// endpoints return arrays whose items use snake_case field names.
+export interface PublishedComponent {
+  key: string;
+  file_key: string;
+  node_id: string;
+  name: string;
+  description: string;
+  containing_frame?: {
+    nodeId?: string;
+    name?: string;
+    containingComponentSet?: { nodeId?: string; name?: string } | null;
+  };
+}
+
+export interface PublishedStyle {
+  key: string;
+  file_key: string;
+  node_id: string;
+  name: string;
+  description: string;
+  style_type: 'FILL' | 'TEXT' | 'EFFECT' | 'GRID';
+}
+
 export interface ComponentsResponse {
   meta: {
-    components: Record<string, FigmaComponent>;
+    components: PublishedComponent[];
   };
 }
 
 export interface StylesResponse {
-  meta: Record<string, FigmaStyle>;
-};
+  meta: {
+    styles: PublishedStyle[];
+  };
+}
+
+export interface ProjectFile {
+  key: string;
+  name: string;
+  last_modified: string;
+  thumbnail_url?: string;
+}
 
 export interface ProjectsFilesResponse {
-  files: Array<{
-    key: string;
-    name: string;
-    lastModified: string;
-    thumbnailUrl: string;
-    version: string;
-  }>;
+  name: string;
+  files: ProjectFile[];
 }
 
 export interface TeamsProjectsResponse {
+  name: string;
   projects: Array<{
     id: string;
     name: string;
@@ -464,7 +493,8 @@ export class FigmaClient {
     if (options?.scale) params.set('scale', String(options.scale));
     if (options?.useAbsoluteBounds) params.set('use_absolute_bounds', 'true');
     
-    return this.request<FileImagesResponse>(`/files/${fileKey}/images?${params.toString()}`);
+    // Renders nodes. /files/:key/images is a different endpoint that lists image fills.
+    return this.request<FileImagesResponse>(`/images/${fileKey}?${params.toString()}`);
   }
 
   // ---------------------------------------------------------------------------
@@ -509,7 +539,7 @@ export class FigmaClient {
 
   async validateToken(): Promise<boolean> {
     try {
-      await this.request<{ user: { id: string } }>('/me');
+      await this.request<{ id: string }>('/me');
       return true;
     } catch {
       return false;
@@ -517,22 +547,16 @@ export class FigmaClient {
   }
 
   /**
-   * Get token info including user and teams for debugging permissions
+   * Get the user the token belongs to, for debugging permissions.
+   * Figma has no endpoint that lists a user's teams.
    */
   async getTokenInfo(): Promise<{
     user?: { id: string; handle: string; email: string };
-    teams?: Array<{ id: string; name: string; handle: string }>;
     error?: string;
   }> {
     try {
-      const response = await this.request<{ 
-        user: { id: string; handle: string; email: string };
-        teams: Array<{ id: string; name: string; handle: string }>;
-      }>('/me');
-      return {
-        user: response.user,
-        teams: response.teams,
-      };
+      const user = await this.request<{ id: string; handle: string; email: string }>('/me');
+      return { user };
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }

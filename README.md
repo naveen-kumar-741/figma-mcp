@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7+-blue.svg)](https://www.typescriptlang.org/)
 [![MCP](https://img.shields.io/badge/MCP-SDK%20v2-purple.svg)](https://modelcontextprotocol.io/)
 [![Docker](https://img.shields.io/badge/Docker-ready-blue.svg)](https://www.docker.com/)
-[![Tests](https://img.shields.io/badge/Tests-53%20passing-brightgreen.svg)](#testing)
+[![Tests](https://img.shields.io/badge/Tests-84%20passing-brightgreen.svg)](#testing)
 
 ---
 
@@ -23,7 +23,7 @@
 | **Request Tracing** | X-Request-ID correlation across all logs |
 | **MCP Protocol Logging** | Debug-level JSON-RPC request/response visibility |
 | **Docker Ready** | Multi-stage build, non-root, health checks, resource limits |
-| **53 Tests** | Unit + integration tests with mocked Figma API |
+| **84 Tests** | Unit tests, plus the real tools and HTTP server run against a fake Figma API |
 
 ---
 
@@ -92,10 +92,11 @@ All configuration via environment variables (see `.env.example`):
 |------|-------------|------------|
 | `figma_sync` | Full file sync with stats | `fileKey`, `mode?`, `branchName?` |
 | `figma_list_files` | List files in project/team | `projectId?`, `teamId?` |
+| `figma_list_all_files` | List files in every project of the given teams | `teamIds[]` (from the team page URL) |
 | `figma_get_file_overview` | File metadata + pages | `fileKey`, `version?`, `branchData?` |
 | `figma_get_page_context` | Page node tree | `fileKey`, `pageId`, `depth?`, `includeStyles?` |
 | `figma_get_node_context` | Specific node details | `fileKey`, `nodeId`, `depth?`, `includeStyles?`, `includeChildren?` |
-| `figma_search_design` | Search nodes by name/type | `query`, `fileKey?`, `type?`, `limit?` |
+| `figma_search_design` | Search nodes by name/type | `query`, `fileKey`, `type?`, `limit?` |
 | `figma_get_components` | Component definitions | `fileKey`, `includeVariants?`, `onlyPublished?` |
 | `figma_get_design_tokens` | Styles as design tokens | `fileKey`, `tokenTypes?`, `format?` (json/css/scss/figma) |
 | `figma_get_screenshot` | Node screenshots | `fileKey`, `selection[]`, `format?`, `scale?`, `backgroundColor?` |
@@ -218,7 +219,7 @@ docker run -d \
 ## 🧪 Testing
 
 ```bash
-# Run all tests (53 tests)
+# Run all tests (84 tests)
 npm test
 
 # Watch mode
@@ -236,7 +237,9 @@ tests/
 ├── etag-cache.test.ts        # ETag cache behavior
 ├── figma-client.test.ts      # Figma API client (mocked fetch)
 ├── server-rate-limiter.test.ts # Per-client rate limiting
-└── handlers.test.ts          # MCP tool integration scenarios
+├── handlers.test.ts          # Real MCP tools, called through the SDK
+├── http-server.test.ts       # Real HTTP server on a local port
+└── figma-api-mock.ts         # Fake Figma API used by the two above
 ```
 
 ---
@@ -246,10 +249,14 @@ tests/
 ```
 figma-mcp/
 ├── src/
-│   ├── index.ts              # MCP HTTP server + 11 tools
-│   ├── figma-client.ts       # Figma API client (TokenBucket, ETagCache)
+│   ├── index.ts              # Entry point: config, startup, shutdown
+│   ├── http-server.ts        # HTTP layer: auth, rate limiting, MCP endpoint
+│   ├── tools.ts              # MCP tools: schemas, handlers, registration
+│   ├── figma-client.ts       # Figma API client (TokenBucket)
+│   ├── persistent-cache.ts   # SQLite ETag cache
+│   ├── logger.ts             # Server logger
 │   └── server-rate-limiter.ts # Per-client rate limiter
-├── tests/                    # 53 tests across 5 suites
+├── tests/                    # 84 tests across 6 suites
 ├── dist/                     # Compiled output
 ├── Dockerfile                # Multi-stage build
 ├── docker-compose.yml        # Production deployment

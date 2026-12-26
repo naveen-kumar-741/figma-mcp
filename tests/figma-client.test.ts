@@ -1,7 +1,8 @@
 /**
  * Tests for FigmaClient with mocked fetch
  */
-import { FigmaClient, FigmaApiError, TokenBucket, ETagCache } from '../src/figma-client.ts';
+import { FigmaClient, FigmaApiError } from '../src/figma-client.ts';
+import { closePersistentCache, getPersistentCache } from '../src/persistent-cache.ts';
 import { jest } from '@jest/globals';
 
 // Helper to create mock fetch response
@@ -21,6 +22,10 @@ function createMockResponse(data: any, options: { ok?: boolean; status?: number;
 // Mock fetch globally
 const mockFetch = jest.fn<Promise<any>, [string, RequestInit?]>();
 global.fetch = mockFetch;
+
+// These tests clear the cache, so keep them away from the user's own cache file
+beforeAll(() => { getPersistentCache({ dbPath: ':memory:' }); });
+afterAll(() => closePersistentCache());
 
 describe('FigmaClient', () => {
   let client: FigmaClient;
@@ -132,8 +137,8 @@ describe('FigmaClient', () => {
   describe('getFileComponents', () => {
     it('fetches components', async () => {
       const mockComponents = {
-        components: {
-          'comp1': { key: 'comp1', name: 'Button', description: '', nodeId: 'node1' },
+        meta: {
+          components: [{ key: 'comp1', file_key: 'fileKey', node_id: '1:2', name: 'Button', description: '' }],
         },
       };
 
@@ -151,7 +156,7 @@ describe('FigmaClient', () => {
     it('fetches styles', async () => {
       const mockStyles = {
         meta: {
-          'style1': { key: 'style1', name: 'Primary', description: '#000', styleType: 'FILL', nodeId: 'node1' },
+          styles: [{ key: 'style1', file_key: 'fileKey', node_id: '1:3', name: 'Primary', description: '#000', style_type: 'FILL' }],
         },
       };
 
@@ -168,8 +173,9 @@ describe('FigmaClient', () => {
   describe('getProjectFiles', () => {
     it('fetches project files', async () => {
       const mockFiles = {
+        name: 'Project 1',
         files: [
-          { key: 'file1', name: 'File 1', lastModified: '2024-01-01T00:00:00Z', thumbnailUrl: '', version: '1' },
+          { key: 'file1', name: 'File 1', last_modified: '2024-01-01T00:00:00Z', thumbnail_url: '' },
         ],
       };
 
@@ -186,6 +192,7 @@ describe('FigmaClient', () => {
   describe('getTeamProjects', () => {
     it('fetches team projects', async () => {
       const mockProjects = {
+        name: 'Team 1',
         projects: [
           { id: 'proj1', name: 'Project 1' },
         ],
@@ -198,6 +205,26 @@ describe('FigmaClient', () => {
       const result = await client.getTeamProjects('team123');
 
       expect(result).toEqual(mockProjects);
+    });
+  });
+
+  describe('Network errors', () => {
+    it('retries and then succeeds', async () => {
+      mockFetch
+        .mockRejectedValueOnce(new Error('Network error'))
+        .mockResolvedValueOnce(createMockResponse({ name: 'Test' }));
+
+      expect((await client.getFile('fileKey')).name).toBe('Test');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('getTokenInfo', () => {
+    it('returns the user from the flat /me response', async () => {
+      const user = { id: 'user1', handle: 'dana', email: 'dana@example.test' };
+      mockFetch.mockResolvedValueOnce(createMockResponse(user));
+
+      expect(await client.getTokenInfo()).toEqual({ user });
     });
   });
 
@@ -285,7 +312,7 @@ describe('FigmaClient', () => {
 
   describe('validateToken', () => {
     it('returns true for valid token', async () => {
-      mockFetch.mockResolvedValueOnce(createMockResponse({ user: { id: 'user1' } }));
+      mockFetch.mockResolvedValueOnce(createMockResponse({ id: 'user1', handle: 'dana', email: '' }));
 
       const result = await client.validateToken();
       expect(result).toBe(true);

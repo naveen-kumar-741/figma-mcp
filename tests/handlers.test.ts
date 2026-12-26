@@ -1,191 +1,218 @@
 /**
- * Tests for MCP tool handlers (integration-style with mocked FigmaClient)
+ * Runs the real MCP tools through the SDK, against a fake Figma API.
  */
-import { FigmaClient, FigmaApiError, createFigmaClient } from '../src/figma-client.ts';
-import { jest } from '@jest/globals';
+import { createMcpHandler } from '@modelcontextprotocol/server';
+import { createFigmaClient } from '../src/figma-client.js';
+import { closePersistentCache, getPersistentCache } from '../src/persistent-cache.js';
+import { createFigmaMcpServer } from '../src/tools.js';
+import { fakeFigmaFetch, requests, styles } from './figma-api-mock.js';
 
-// Mock fetch globally
-const mockFetch = jest.fn();
-global.fetch = mockFetch;
+const mcp = createMcpHandler(() => createFigmaMcpServer());
 
-// We need to test the handlers, but they're in index.ts
-// Let's test the FigmaClient integration which the handlers use
+async function rpc(method: string, params: object = {}, id: string | number = 1): Promise<any> {
+  const response = await mcp.fetch(new Request('http://localhost/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+  }));
+  const text = await response.text();
+  const data = text.split('\n').find(line => line.startsWith('data: {'))?.slice(6) ?? text;
+  return JSON.parse(data).result;
+}
 
-describe('MCP Tool Handler Integration', () => {
-  let client: FigmaClient;
+async function callTool(name: string, args: object = {}, id: string | number = 1) {
+  const result = await rpc('tools/call', { name, arguments: args }, id);
+  const text: string = result.content[0].text;
+  return { isError: result.isError, text, data: text.startsWith('{') ? JSON.parse(text) : undefined };
+}
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    client = new FigmaClient({ accessToken: 'test-token' });
+const realFetch = global.fetch;
+
+beforeAll(() => {
+  getPersistentCache({ dbPath: ':memory:' }); // Keep the user's own cache out of the tests
+  global.fetch = fakeFigmaFetch;
+  createFigmaClient('test-token');
+});
+
+afterAll(() => {
+  global.fetch = realFetch;
+  closePersistentCache();
+});
+
+beforeEach(() => {
+  requests.length = 0;
+});
+
+describe('Tool registration', () => {
+  it('advertises a description for every tool', async () => {
+    const { tools } = await rpc('tools/list');
+    expect(tools).toHaveLength(15);
+    expect(tools.filter((t: any) => !t.description)).toEqual([]);
   });
 
-  describe('figma_sync handler scenario', () => {
-    it('fetches full file and computes stats', async () => {
-      const mockFile = {
-        name: 'Test File',
-        lastModified: '2024-01-01T00:00:00Z',
-        version: '5',
-        document: {
-          id: '0:0',
-          name: 'Document',
-          type: 'DOCUMENT',
-          children: [
-            { id: '1:1', name: 'Page 1', type: 'CANVAS', children: [
-              { id: '1:2', name: 'Frame', type: 'FRAME', children: [] },
-              { id: '1:3', name: 'Text', type: 'TEXT', children: [] },
-            ]},
-            { id: '2:1', name: 'Page 2', type: 'CANVAS', children: [] },
-          ],
-        },
-        components: {
-          'comp1': { key: 'comp1', name: 'Button', description: '', nodeId: '1:2', componentSetId: undefined },
-          'comp2': { key: 'comp2', name: 'Input', description: '', nodeId: '1:4', componentSetId: 'set1' },
-        },
-        styles: {
-          'style1': { key: 'style1', name: 'Primary', description: '', styleType: 'FILL', nodeId: '1:5' },
-        },
-        schemaVersion: 1,
-      };
-
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ 'ETag': 'etag123' }),
-        json: async () => mockFile,
-      });
-
-      const file = await client.getFile('fileKey', { branchData: false });
-
-      // Simulate handler logic
-      function countNodes(node: any): number {
-        let count = 1;
-        if (node.children) {
-          for (const child of node.children) {
-            count += countNodes(child);
-          }
-        }
-        return count;
-      }
-
-      const totalNodes = countNodes(file.document);
-      const componentCount = Object.keys(file.components || {}).length;
-      const styleCount = Object.keys(file.styles || {}).length;
-      const pages = file.document.children?.filter((n: any) => n.type === 'CANVAS').length || 0;
-
-      expect(totalNodes).toBe(5); // Document + Page1 + Frame + Text + Page2
-      expect(componentCount).toBe(2);
-      expect(styleCount).toBe(1);
-      expect(pages).toBe(2);
-      expect(file.version).toBe('5');
-    });
+  it('advertises the parameters of each tool', async () => {
+    const { tools } = await rpc('tools/list');
+    const schema = (name: string) => tools.find((t: any) => t.name === name).inputSchema;
+    expect(schema('figma_get_node_context').required).toEqual(['fileKey', 'nodeId']);
+    expect(schema('figma_get_node_context').properties.depth).toMatchObject({ type: 'integer', minimum: 1, maximum: 10 });
+    expect(schema('figma_search_design').required).toEqual(['query', 'fileKey']);
+    expect(schema('figma_list_all_files').required).toEqual(['teamIds']);
   });
 
-  describe('figma_list_files handler scenario', () => {
-    it('lists files from project', async () => {
-      const mockFiles = {
-        files: [
-          { key: 'file1', name: 'File 1', lastModified: '2024-01-01T00:00:00Z', thumbnailUrl: 'thumb1', version: '1' },
-          { key: 'file2', name: 'File 2', lastModified: '2024-01-02T00:00:00Z', thumbnailUrl: 'thumb2', version: '2' },
-        ],
-      };
-
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ 'ETag': 'etag123' }),
-        json: async () => mockFiles,
-      });
-
-      const result = await client.getProjectFiles('project123');
-
-      expect(result.files).toHaveLength(2);
-      expect(result.files[0].key).toBe('file1');
-      expect(result.files[1].name).toBe('File 2');
-    });
+  it.each([
+    ['a missing fileKey', 'figma_get_file_overview', {}, 'fileKey'],
+    ['a depth above the maximum', 'figma_get_node_context', { fileKey: 'FILE', nodeId: '1:2', depth: 9999 }, 'depth'],
+    ['an unknown format', 'figma_get_screenshot', { fileKey: 'FILE', selection: ['1:2'], format: 'bmp' }, 'format'],
+  ])('rejects %s without calling Figma', async (_case, tool, args, field) => {
+    const { isError, text } = await callTool(tool, args);
+    expect(isError).toBe(true);
+    expect(text).toContain('Input validation error');
+    expect(text).toContain(field);
+    expect(requests).toEqual([]);
   });
 
-  describe('figma_search_design handler scenario', () => {
-    it('searches nodes in file', async () => {
-      const mockFile = {
-        name: 'Test',
-        lastModified: '',
-        version: '1',
-        document: {
-          id: '0:0',
-          name: 'Document',
-          type: 'DOCUMENT',
-          children: [
-            { 
-              id: '1:1', name: 'Page 1', type: 'CANVAS', 
-              children: [
-                { id: '1:2', name: 'Button', type: 'COMPONENT', fills: [{color: {r:1,g:0,b:0}}], children: [] },
-                { id: '1:3', name: 'Header Text', type: 'TEXT', characters: 'Welcome', fontSize: 24, children: [] },
-                { id: '1:4', name: 'Rectangle', type: 'RECTANGLE', fills: [{color: {r:0,g:1,b:0}}], children: [] },
-              ] 
-            },
-          ],
-        },
-        components: {},
-        styles: {},
-        schemaVersion: 1,
-      };
+  it.each([0, 1, 'abc'])('passes arguments through for request ID %p', async (id) => {
+    const { data } = await callTool('figma_get_file_overview', { fileKey: 'FILE' }, id);
+    expect(data).toMatchObject({ success: true, fileKey: 'FILE', name: 'File FILE' });
+  });
 
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ 'ETag': 'etag123' }),
-        json: async () => mockFile,
-      });
+  it('keeps the arguments of concurrent calls with the same request ID apart', async () => {
+    const keys = Array.from({ length: 10 }, (_, i) => `FILE${i}`);
+    const results = await Promise.all(keys.map(fileKey => callTool('figma_get_file_overview', { fileKey }, 7)));
+    expect(results.map(r => r.data.name)).toEqual(keys.map(k => `File ${k}`));
+  });
+});
 
-      const file = await client.getFile('fileKey');
-      
-      // Simulate search logic
-      const query = 'button';
-      const type = 'component';
-      const results: any[] = [];
-      
-      function searchNode(node: any, path: string[] = []) {
-        const matchesQuery = node.name?.toLowerCase().includes(query.toLowerCase());
-        const matchesType = type === 'all' || (type === 'component' && node.type === 'COMPONENT');
-        
-        if (matchesQuery && matchesType) {
-          results.push({ id: node.id, name: node.name, type: node.type });
-        }
-        if (node.children) {
-          for (const child of node.children) {
-            searchNode(child, [...path, node.name || 'root']);
-          }
-        }
-      }
-      
-      searchNode(file.document);
-      
-      expect(results).toHaveLength(1);
-      expect(results[0].name).toBe('Button');
-      expect(results[0].type).toBe('COMPONENT');
+describe('figma_get_screenshot', () => {
+  it('renders nodes through the image endpoint', async () => {
+    const { data } = await callTool('figma_get_screenshot', { fileKey: 'FILE', selection: ['1-2', '1:3'] });
+    expect(data.images).toEqual([
+      { nodeId: '1:2', url: 'https://img.example.test/1:2' },
+      { nodeId: '1:3', url: 'https://img.example.test/1:3' },
+    ]);
+    expect(requests).toEqual(['/v1/images/FILE?ids=1:2,1:3&format=png&scale=2&use_absolute_bounds=true']);
+  });
+
+  it('reports an error when no node could be rendered', async () => {
+    const { isError, data } = await callTool('figma_get_screenshot', { fileKey: 'FILE', selection: ['4:04'] });
+    expect(isError).toBe(true);
+    expect(data.error).toContain('No images generated');
+  });
+});
+
+describe('figma_get_assets', () => {
+  it('exports the given nodes and leaves out ones that failed to render', async () => {
+    const { data } = await callTool('figma_get_assets', { fileKey: 'FILE', ids: ['1-3', '4:04'] });
+    expect(data).toMatchObject({ count: 1, requested: 2 });
+    expect(data.assets).toEqual([{ nodeId: '1:3', url: 'https://img.example.test/1:3', format: 'svg', scale: 1 }]);
+  });
+
+  it('finds nodes with export settings when no ids are given', async () => {
+    const { data } = await callTool('figma_get_assets', { fileKey: 'FILE' });
+    expect(data.assets.map((a: any) => a.nodeId)).toEqual(['1:3']);
+    expect(requests[1]).toBe('/v1/images/FILE?ids=1:3&format=svg&scale=1');
+  });
+});
+
+describe('figma_get_design_tokens', () => {
+  it('returns the value of each style as JSON', async () => {
+    const { data } = await callTool('figma_get_design_tokens', { fileKey: 'FILE' });
+    expect(data.count).toBe(styles.length);
+    expect(Object.fromEntries(Object.entries<any>(data.tokens).map(([name, t]) => [name, t.value]))).toEqual({
+      'Color/Primary 500': '#ff6600',
+      Overlay: 'rgba(255, 102, 0, 0.5)',
+      Sunset: null,
+      Heading: '700 24px/29.05px "Inter"',
+      Elevation: '0px 4px 8px 1px rgba(0, 0, 0, 0.25), inset 0px 4px 8px 1px rgba(0, 0, 0, 0.25)',
+      Frosted: 'blur(12px)',
+      Columns: null,
     });
   });
 
-  describe('Error handling', () => {
-    it('handles FigmaApiError with status', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-        text: async () => JSON.stringify({ err: 'File not found' }),
-      });
+  it.each([['css', '--'], ['scss', '$']])('writes valid %s declarations', async (format, prefix) => {
+    const { data } = await callTool('figma_get_design_tokens', { fileKey: 'FILE', format, tokenTypes: ['color'] });
+    expect(data.tokens.split('\n')).toEqual([
+      `${prefix}Color-Primary-500: #ff6600;`,
+      `${prefix}Overlay: rgba(255, 102, 0, 0.5);`,
+      `/* ${prefix}Sunset: no single CSS value */`,
+    ]);
+  });
 
-      await expect(client.getFile('invalid')).rejects.toThrow('File not found');
-    });
+  it('only looks up the styles that were asked for', async () => {
+    const { data } = await callTool('figma_get_design_tokens', { fileKey: 'FILE', tokenTypes: ['text'] });
+    expect(Object.keys(data.tokens)).toEqual(['Heading']);
+    expect(requests).toEqual(['/v1/files/FILE/styles', '/v1/files/FILE/nodes?ids=9:4&depth=1']);
+  });
+});
 
-    it('handles network errors with retry', async () => {
-      mockFetch
-        .mockRejectedValueOnce(new Error('Network error'))
-        .mockResolvedValueOnce({
-          ok: true,
-          headers: new Headers({ 'ETag': 'etag123' }),
-          json: async () => ({ name: 'Test', lastModified: '', version: '1', document: {}, components: {}, styles: {}, schemaVersion: 1 }),
-        });
+describe('figma_get_components', () => {
+  it('returns node IDs, frames and component sets', async () => {
+    const { data } = await callTool('figma_get_components', { fileKey: 'FILE' });
+    expect(data.components).toEqual([
+      { key: 'c1', name: 'Button', description: 'Main button', nodeId: '1:3', containingFrame: { id: '1:2', name: 'Card' } },
+      { key: 'c2', name: 'State=Hover', description: '', nodeId: '1:5', componentSetId: '1:6', containingFrame: { id: '1:6', name: 'Chip' } },
+    ]);
+  });
 
-      const result = await client.getFile('fileKey');
-      expect(result.name).toBe('Test');
-      expect(mockFetch).toHaveBeenCalledTimes(2);
-    });
+  it('leaves out variants when asked', async () => {
+    const { data } = await callTool('figma_get_components', { fileKey: 'FILE', includeVariants: false });
+    expect(data.components.map((c: any) => c.key)).toEqual(['c1']);
+  });
+});
+
+describe('Listing files', () => {
+  const home = { name: 'Home', lastModified: '2026-01-02T03:04:05Z', thumbnailUrl: 'https://img.example.test/thumb' };
+
+  it('figma_list_files lists the files of a project', async () => {
+    const { data } = await callTool('figma_list_files', { projectId: 'A-p1' });
+    expect(data).toEqual({ success: true, files: [{ key: 'file-A-p1', ...home }], count: 1 });
+  });
+
+  it('figma_list_all_files lists the files of every team and reports what it could not read', async () => {
+    const { data } = await callTool('figma_list_all_files', { teamIds: ['A', 'forbidden', 'B'] });
+    expect(data.files).toEqual(['A', 'B'].map(team => ({
+      key: `file-${team}-p1`, ...home, teamId: team, teamName: `Team ${team}`, projectId: `${team}-p1`, projectName: 'Web',
+    })));
+    expect(data).toMatchObject({ count: 2, teamsScanned: 2 });
+    expect(data.skipped).toEqual([
+      { teamId: 'A', projectId: 'private', error: 'Forbidden' },
+      { teamId: 'forbidden', error: 'Forbidden' },
+      { teamId: 'B', projectId: 'private', error: 'Forbidden' },
+    ]);
+  });
+
+  it('figma_list_all_files fails when no team could be read', async () => {
+    const { isError, data } = await callTool('figma_list_all_files', { teamIds: ['forbidden'] });
+    expect(isError).toBe(true);
+    expect(data.error).toContain('Figma API error (403)');
+  });
+});
+
+describe('Remaining tools', () => {
+  it('figma_sync counts nodes, components, styles and pages', async () => {
+    const { data } = await callTool('figma_sync', { fileKey: 'FILE' });
+    expect(data.stats).toEqual({ totalNodes: 5, components: 1, styles: 1, pages: 1 });
+  });
+
+  it('figma_search_design filters by type', async () => {
+    const { data } = await callTool('figma_search_design', { fileKey: 'FILE', query: 'button', type: 'component' });
+    expect(data.results).toEqual([{ id: '1:3', name: 'Button', type: 'COMPONENT', path: 'Document > Page 1 > Button' }]);
+  });
+
+  it('figma_get_node_context accepts URL-style node IDs', async () => {
+    const { data } = await callTool('figma_get_node_context', { fileKey: 'FILE', nodeId: '1-2' });
+    expect(data.node.id).toBe('1:2');
+  });
+
+  it.each([
+    ['figma_get_page_context', { fileKey: 'FILE', pageId: '1:1' }],
+    ['figma_get_sync_status', { fileKey: 'FILE' }],
+    ['figma_get_rate_limit_status', {}],
+    ['figma_get_cache_status', {}],
+    ['figma_clear_cache', {}],
+  ])('%s succeeds', async (tool, args) => {
+    const { isError, data } = await callTool(tool, args);
+    expect(isError).toBe(false);
+    expect(data.success).toBe(true);
   });
 });

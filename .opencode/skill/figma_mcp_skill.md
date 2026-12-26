@@ -45,9 +45,12 @@ List files in project or team (requires one)
 ```
 
 ### 3. `figma_list_all_files` - List All Files
-List all files across all teams accessible to token (no params needed)
+List all files in every project of the given teams. Take each team ID from the team page URL (`figma.com/files/team/<teamId>/...`); Figma cannot list a token's teams.
+Teams or projects that could not be read are returned in `skipped`.
 ```json
-{}
+{
+  "teamIds": "string[]"
+}
 ```
 
 ### 4. `figma_get_file_overview` - File Metadata
@@ -105,7 +108,7 @@ Get all components in a file
 ```
 
 ### 9. `figma_get_design_tokens` - Design Tokens (Styles)
-Export styles as design tokens
+Export published styles as design tokens. `value` is `null` (a comment in CSS/SCSS) for styles with no single CSS value, such as gradients and layout grids.
 ```json
 {
   "fileKey": "string",
@@ -212,17 +215,15 @@ docker run -d -p 3000:3000 -e FIGMA_ACCESS_TOKEN=figd_xxx figma-mcp
 
 ## Debugging Permissions
 
-On startup, server logs token info:
+On startup, server logs the token's user:
 ```
-Figma token permissions
+Figma token user
   user: "your-handle"
   userId: "123456"
-  teams: [{id, name, handle}]
-  teamCount: 0  # 0 = only personal drafts access
 ```
 
 **404 errors usually mean:**
-- Token has `teamCount: 0` → file in team workspace, move to Drafts
+- The token's user has no access to the file → open it in Figma as that user to check
 - Wrong `fileKey` → get new key from Drafts file URL
 
 ## Example Workflow
@@ -257,6 +258,5 @@ figma_get_screenshot({ fileKey: "KEY", selection: ["1:5729", "1:5730"] })
 ## Caching
 
 - **ETag Cache**: 5 min TTL, 100 entries max, 304 Not Modified support
-- **Request Store**: In-memory map of parsed MCP requests by request ID
 - **Rate Limiter**: Token bucket per client (10 req/s, burst 10)
 - All caches are in-memory (cleared on restart)
