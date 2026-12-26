@@ -6,6 +6,7 @@
 
 import http from 'node:http';
 import { createMcpHandler } from '@modelcontextprotocol/server';
+import { parseIpAllowlist } from './ip-allowlist.js';
 import { logger } from './logger.js';
 import { ServerRateLimiter } from './server-rate-limiter.js';
 import { createFigmaMcpServer } from './tools.js';
@@ -27,35 +28,38 @@ export const serverRateLimiter = new ServerRateLimiter(SERVER_RATE_LIMIT_RPS, SE
 
 // HTTP Server Authentication
 const MCP_API_KEY = process.env.MCP_API_KEY; // Optional: set to enable auth
-const MCP_ALLOWED_IPS = process.env.MCP_ALLOWED_IPS?.split(',').map(ip => ip.trim()).filter(Boolean) || [];
+const ipAllowlist = parseIpAllowlist(process.env.MCP_ALLOWED_IPS);
+if (ipAllowlist?.invalidEntries.length) {
+  logger.warn({ invalidEntries: ipAllowlist.invalidEntries }, 'Ignoring invalid MCP_ALLOWED_IPS entries');
+}
+
+// Address of the connection itself. Any client can send X-Forwarded-For, so it is never used.
+function getClientIp(req: http.IncomingMessage): string {
+  return req.socket.remoteAddress ?? 'unknown';
+}
 
 function getClientIdentifier(req: http.IncomingMessage): string {
-  // Use API key if available, otherwise IP
-  const authHeader = req.headers['authorization'];
-  const apiKeyHeader = req.headers['x-api-key'];
-  
-  if (authHeader?.startsWith('Bearer ')) {
-    return `apikey:${authHeader.slice(7).slice(0, 8)}...`; // Partial for logging
+  // Use the API key only when one is configured and so has been checked.
+  // Otherwise a client could send a new made-up key each time to reset its limit.
+  if (MCP_API_KEY) {
+    const authHeader = req.headers['authorization'];
+    const apiKeyHeader = req.headers['x-api-key'];
+    
+    if (authHeader?.startsWith('Bearer ')) {
+      return `apikey:${authHeader.slice(7).slice(0, 8)}...`; // Partial for logging
+    }
+    if (apiKeyHeader) {
+      return `apikey:${apiKeyHeader.slice(0, 8)}...`;
+    }
   }
-  if (apiKeyHeader) {
-    return `apikey:${apiKeyHeader.slice(0, 8)}...`;
-  }
   
-  const forwardedFor = req.headers['x-forwarded-for'];
-  const ip = (Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor?.split(',')[0])?.trim()
-    || req.socket.remoteAddress 
-    || 'unknown';
-  return `ip:${ip}`;
+  return `ip:${getClientIp(req)}`;
 }
 
 function authenticateRequest(req: http.IncomingMessage): { authorized: boolean; error?: string } {
   // IP allowlist check
-  const forwardedFor = req.headers['x-forwarded-for'];
-  const clientIp = (Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor?.split(',')[0])?.trim()
-    || req.socket.remoteAddress 
-    || 'unknown';
-  
-  if (MCP_ALLOWED_IPS.length > 0 && !MCP_ALLOWED_IPS.includes(clientIp)) {
+  const clientIp = getClientIp(req);
+  if (ipAllowlist && !ipAllowlist.allows(clientIp)) {
     return { authorized: false, error: `IP ${clientIp} not allowed` };
   }
 
@@ -107,16 +111,12 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     return;
   }
 
-  const clientIp = (Array.isArray(req.headers['x-forwarded-for']) ? req.headers['x-forwarded-for'][0] : req.headers['x-forwarded-for']?.split(',')[0])?.trim()
-    || req.socket.remoteAddress 
-    || 'unknown';
-
   // Create child logger with request context
   const reqLogger = logger.child({ 
     requestId,
     method: req.method,
     path: url.pathname,
-    ip: clientIp,
+    ip: getClientIp(req),
     userAgent: req.headers['user-agent'],
   });
 

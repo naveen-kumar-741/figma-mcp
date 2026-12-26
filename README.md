@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7+-blue.svg)](https://www.typescriptlang.org/)
 [![MCP](https://img.shields.io/badge/MCP-SDK%20v2-purple.svg)](https://modelcontextprotocol.io/)
 [![Docker](https://img.shields.io/badge/Docker-ready-blue.svg)](https://www.docker.com/)
-[![Tests](https://img.shields.io/badge/Tests-84%20passing-brightgreen.svg)](#testing)
+[![Tests](https://img.shields.io/badge/Tests-118%20passing-brightgreen.svg)](#testing)
 
 ---
 
@@ -23,7 +23,7 @@
 | **Request Tracing** | X-Request-ID correlation across all logs |
 | **MCP Protocol Logging** | Debug-level JSON-RPC request/response visibility |
 | **Docker Ready** | Multi-stage build, non-root, health checks, resource limits |
-| **84 Tests** | Unit tests, plus the real tools and HTTP server run against a fake Figma API |
+| **118 Tests** | Unit tests, plus the real tools and HTTP server run against a fake Figma API |
 
 ---
 
@@ -75,7 +75,7 @@ All configuration via environment variables (see `.env.example`):
 |----------|----------|---------|-------------|
 | `FIGMA_ACCESS_TOKEN` | ✅ | - | Figma Personal Access Token |
 | `MCP_API_KEY` | ❌ | - | Enable HTTP auth (Bearer or X-API-Key) |
-| `MCP_ALLOWED_IPS` | ❌ | - | Comma-separated IP allowlist (CIDR supported) |
+| `MCP_ALLOWED_IPS` | ❌ | - | Comma-separated IP allowlist (CIDR supported). Checked against the connecting address; `X-Forwarded-For` is ignored, so behind a reverse proxy this is the proxy's address |
 | `MCP_RATE_LIMIT_RPS` | ❌ | 10 | Server-side requests/second per client |
 | `MCP_RATE_LIMIT_BURST` | ❌ | 10 | Server-side burst capacity |
 | `MCP_LOG_LEVEL` | ❌ | info | `debug` \| `info` \| `warn` \| `error` |
@@ -219,7 +219,7 @@ docker run -d \
 ## 🧪 Testing
 
 ```bash
-# Run all tests (84 tests)
+# Run all tests (118 tests)
 npm test
 
 # Watch mode
@@ -239,7 +239,9 @@ tests/
 ├── server-rate-limiter.test.ts # Per-client rate limiting
 ├── handlers.test.ts          # Real MCP tools, called through the SDK
 ├── http-server.test.ts       # Real HTTP server on a local port
-└── figma-api-mock.ts         # Fake Figma API used by the two above
+├── http-access.test.ts       # Allowlist and rate limit on the real server
+├── ip-allowlist.test.ts      # Address and CIDR matching
+└── figma-api-mock.ts         # Fake Figma API used by handlers and http-server
 ```
 
 ---
@@ -254,9 +256,10 @@ figma-mcp/
 │   ├── tools.ts              # MCP tools: schemas, handlers, registration
 │   ├── figma-client.ts       # Figma API client (TokenBucket)
 │   ├── persistent-cache.ts   # SQLite ETag cache
+│   ├── ip-allowlist.ts       # IP allowlist with CIDR ranges
 │   ├── logger.ts             # Server logger
 │   └── server-rate-limiter.ts # Per-client rate limiter
-├── tests/                    # 84 tests across 6 suites
+├── tests/                    # 118 tests across 8 suites
 ├── dist/                     # Compiled output
 ├── Dockerfile                # Multi-stage build
 ├── docker-compose.yml        # Production deployment
